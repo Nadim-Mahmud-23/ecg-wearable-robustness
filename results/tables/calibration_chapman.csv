@@ -1,0 +1,5 @@
+encoder,clean,clean_lo,clean_hi,single_lead,single_lead_lo,single_lead_hi,mean_all_corruptions
+hubert_ecg_small,0.0261,0.0226,0.0355,0.4058,0.3912,0.4201,0.0719
+random_conv,0.0269,0.0262,0.0411,0.2706,0.2568,0.2871,0.1035
+handcrafted,0.032,0.0316,0.0469,0.4609,0.4458,0.4759,0.12
+raw_downsample,0.1247,0.115,0.1416,0.2029,0.1885,0.2198,0.2066

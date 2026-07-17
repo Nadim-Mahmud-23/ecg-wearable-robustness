@@ -1,0 +1,23 @@
+# --- Datasets (download separately; do NOT redistribute) ---
+data/
+raw/
+*.dat
+*.hea
+*.mat
+
+# --- Model weights & cached embeddings (link, don't rehost) ---
+embeddings/
+*.npy
+*.pt
+*.pth
+*.ckpt
+checkpoints/
+
+# --- Python / OS cruft ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+.env

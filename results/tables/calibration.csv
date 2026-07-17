@@ -1,0 +1,4 @@
+,clean,single_lead,mean_all_corruptions
+handcrafted,0.0229,0.3818,0.1018
+random_conv,0.0284,0.5426,0.0964
+raw_downsample,0.0697,0.1001,0.2115

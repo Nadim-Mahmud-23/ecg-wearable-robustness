@@ -1,0 +1,4 @@
+encoder (CLEAN 12-lead),auroc,auprc,ece
+handcrafted,0.8289,0.6367,0.0229
+raw_downsample,0.5217,0.2799,0.0697
+random_conv,0.8631,0.6845,0.0284

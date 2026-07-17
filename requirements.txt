@@ -1,0 +1,36 @@
+# Pinned environment for the extended ECG-FM wearable-robustness study.
+# These are the exact versions the study in RUN_SUMMARY.md was run against
+# (macOS / Apple Silicon MPS, Python 3.14). Everything runs on CPU/MPS; no CUDA
+# is required. Re-pin torch to a CUDA build if you run embedding extraction on a
+# GPU box.
+
+# --- Core scientific stack ---
+numpy==2.3.5
+scipy==1.17.0
+pandas==2.3.3
+scikit-learn==1.8.0
+matplotlib==3.10.8
+tqdm==4.67.1
+
+# --- Frozen encoders (random_conv on MPS) + foundation model ---
+torch==2.9.1
+transformers==5.12.1
+huggingface_hub==1.18.0
+
+# --- HuBERT-ECG preprocessing (exact repo port: band-pass FIR) ---
+# biosppy pulls in the FIR filter used by hubert_ecg.utils.apply_filter.
+biosppy==2.1.2
+peakutils==1.3.5
+
+# --- ECG waveform I/O (WFDB) for PTB-XL and Chapman-Shaoxing ---
+wfdb==4.3.1
+
+# --- Notebook (optional; the pipeline runs headless via run_experiments.py) ---
+jupyter>=1.0
+notebook>=7.0
+
+# --- Downloads (optional): PhysioNet AWS Open Data mirror ---
+# awscli>=1.45   # `python3 -m awscli s3 sync --no-sign-request s3://physionet-open/...`
+#
+# NOTE: HuBERT-ECG weights (Edoardo-BS/hubert-ecg-small) are CC BY-NC 4.0.
+# The custom modeling code is loaded from the HF repo via trust_remote_code=True.

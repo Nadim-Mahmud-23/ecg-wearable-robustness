@@ -1,0 +1,8 @@
+seed,clean_auroc,baseline_wander_moderate_auroc,baseline_wander_severe_auroc,single_lead_auroc,bw_moderate_inversion,bw_severe_inversion
+1234,0.9213,0.8457,0.7712,0.6497,False,True
+7,0.914,0.7873,0.7456,0.6537,True,True
+21,0.9193,0.8346,0.7846,0.6711,True,True
+2024,0.9202,0.8521,0.7931,0.6903,False,True
+31337,0.9085,0.8369,0.777,0.6957,True,True
+mean,0.9167,0.8313,0.7743,0.6721,3/5,5/5
+std,0.0054,0.0256,0.018,0.0208,,

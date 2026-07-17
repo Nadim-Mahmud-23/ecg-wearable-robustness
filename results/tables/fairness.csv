@@ -1,0 +1,7 @@
+encoder,condition,sex_gap,age_gap
+handcrafted,clean,0.0175,0.0217
+handcrafted,single_lead,0.0099,0.0035
+raw_downsample,clean,0.029,0.0121
+raw_downsample,single_lead,0.0099,0.0155
+random_conv,clean,0.0069,0.0124
+random_conv,single_lead,0.0041,0.0564

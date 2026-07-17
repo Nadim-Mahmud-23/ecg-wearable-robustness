@@ -1,0 +1,17 @@
+config,kendall_tau,spearman,inversions,clean_winner,corrupt_winner,winner_changed
+baseline_wander@moderate,0.33333333333333337,0.5,1,random_conv,handcrafted,True
+baseline_wander@severe,0.33333333333333337,0.5,1,random_conv,handcrafted,True
+baseline_wander@mild,1.0,1.0,0,random_conv,random_conv,False
+emg_motion@mild,1.0,1.0,0,random_conv,random_conv,False
+emg_motion@moderate,1.0,1.0,0,random_conv,random_conv,False
+emg_motion@severe,1.0,1.0,0,random_conv,random_conv,False
+gaussian@mild,1.0,1.0,0,random_conv,random_conv,False
+gaussian@moderate,1.0,1.0,0,random_conv,random_conv,False
+gaussian@severe,1.0,1.0,0,random_conv,random_conv,False
+lowpass_resample@mild,1.0,1.0,0,random_conv,random_conv,False
+lowpass_resample@moderate,1.0,1.0,0,random_conv,random_conv,False
+lowpass_resample@severe,1.0,1.0,0,random_conv,random_conv,False
+powerline@mild,1.0,1.0,0,random_conv,random_conv,False
+powerline@moderate,1.0,1.0,0,random_conv,random_conv,False
+powerline@severe,1.0,1.0,0,random_conv,random_conv,False
+single_lead@applied,1.0,1.0,0,random_conv,random_conv,False

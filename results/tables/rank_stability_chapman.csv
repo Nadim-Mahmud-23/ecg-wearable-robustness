@@ -1,0 +1,17 @@
+config,kendall_tau,spearman,inversions,clean_winner,corrupt_winner,p_winner_changes,p_ranking_changes,p_handcrafted_gt_random_conv,winner_changed
+single_lead@applied,0.0,-0.2,3,hubert_ecg_small,random_conv,1.0,1.0,0.075,True
+gaussian@severe,0.3333,0.4,2,hubert_ecg_small,random_conv,1.0,1.0,0.0,True
+baseline_wander@severe,0.6667,0.8,1,hubert_ecg_small,hubert_ecg_small,0.0,0.999,0.999,False
+baseline_wander@mild,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+baseline_wander@moderate,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.471,0.471,False
+powerline@mild,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+powerline@moderate,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+powerline@severe,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+emg_motion@mild,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+emg_motion@moderate,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+emg_motion@severe,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+gaussian@mild,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+gaussian@moderate,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.275,0.275,0.0,False
+lowpass_resample@mild,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+lowpass_resample@moderate,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
+lowpass_resample@severe,1.0,1.0,0,hubert_ecg_small,hubert_ecg_small,0.0,0.0,0.0,False
