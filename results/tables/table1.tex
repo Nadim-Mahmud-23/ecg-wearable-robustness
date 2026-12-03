@@ -1,0 +1,37 @@
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Macro-averaged AUROC (95\% CI) on clean 12-lead input, on lead~I with the 12-lead
+classifier reused, and on lead~I or lead~II with a classifier developed on that lead. The best
+model in each column is in bold.}
+\label{tab:main}
+\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+ & Clean 12-lead & Lead I, reused & Lead I, matched & Lead II, matched \\
+\midrule
+\multicolumn{5}{l}{\textit{PTB-XL}} \\
+\quad Handcrafted features & 0.833 \footnotesize(0.821--0.845) & 0.614 \footnotesize(0.600--0.629) & 0.703 \footnotesize(0.687--0.719) & 0.685 \footnotesize(0.667--0.699) \\
+\quad Random convolution$^a$ & 0.851 \footnotesize(0.840--0.860) & 0.586 \footnotesize(0.575--0.597) & 0.809 \footnotesize(0.798--0.821) & 0.813 \footnotesize(0.801--0.824) \\
+\quad Supervised CNN$^b$ & \textbf{0.927} \footnotesize(0.920--0.934) & 0.462 \footnotesize(0.450--0.475) & 0.758 \footnotesize(0.745--0.771) & 0.798 \footnotesize(0.786--0.809) \\
+\quad HuBERT-ECG & 0.863 \footnotesize(0.853--0.873) & 0.557 \footnotesize(0.542--0.570) & 0.795 \footnotesize(0.783--0.808) & 0.798 \footnotesize(0.785--0.810) \\
+\quad ECGFounder$^c$ & 0.912 \footnotesize(0.904--0.920) & \textbf{0.762} \footnotesize(0.748--0.774) & \textbf{0.831} \footnotesize(0.820--0.843) & \textbf{0.836} \footnotesize(0.825--0.847) \\
+\quad ST-MEM & 0.889 \footnotesize(0.881--0.897) & 0.502 \footnotesize(0.488--0.516) & 0.702 \footnotesize(0.687--0.716) & 0.824 \footnotesize(0.812--0.835) \\
+\addlinespace
+\multicolumn{5}{l}{\textit{Chapman-Shaoxing}} \\
+\quad Handcrafted features & 0.869 \footnotesize(0.855--0.882) & 0.651 \footnotesize(0.628--0.673) & 0.752 \footnotesize(0.733--0.772) & 0.769 \footnotesize(0.750--0.786) \\
+\quad Random convolution$^a$ & 0.910 \footnotesize(0.900--0.919) & 0.678 \footnotesize(0.665--0.690) & 0.939 \footnotesize(0.931--0.948) & 0.945 \footnotesize(0.937--0.954) \\
+\quad Supervised CNN$^b$ & 0.963 \footnotesize(0.956--0.970) & 0.585 \footnotesize(0.576--0.596) & 0.933 \footnotesize(0.924--0.942) & 0.950 \footnotesize(0.942--0.958) \\
+\quad HuBERT-ECG & 0.979 \footnotesize(0.974--0.985) & 0.485 \footnotesize(0.463--0.509) & 0.940 \footnotesize(0.929--0.950) & 0.953 \footnotesize(0.945--0.961) \\
+\quad ECGFounder$^c$ & \textbf{0.998} \footnotesize(0.997--0.999) & \textbf{0.993} \footnotesize(0.989--0.996) & \textbf{0.995} \footnotesize(0.990--0.998) & \textbf{0.997} \footnotesize(0.994--0.999) \\
+\quad ST-MEM & 0.995 \footnotesize(0.992--0.997) & 0.534 \footnotesize(0.511--0.557) & 0.787 \footnotesize(0.768--0.806) & 0.991 \footnotesize(0.987--0.994) \\
+\addlinespace
+\bottomrule
+\end{tabular}}
+
+\vspace{2pt}\raggedright\footnotesize
+$^a$Mean of five random seeds. $^b$xresnet1d50 trained on PTB-XL; mean of three seeds.
+$^c$12-lead model for 12-lead input and reused classifiers; single-lead model for
+lead-matched classifiers.
+\end{table}

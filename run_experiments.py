@@ -8,6 +8,7 @@ Steps (each idempotent; cached artefacts are reused):
   3. extract   frozen-encoder embeddings for every required (dataset, split, condition)
   4. evaluate  probes, scenarios, patient-grouped paired bootstrap, tables
   5. figures   manuscript and supplementary figures
+  6. report    results digest (every quoted number) and LaTeX tables
 
     python run_experiments.py                    # everything
     python run_experiments.py --steps evaluate figures
@@ -32,7 +33,7 @@ def sh(*args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", nargs="+",
-                    default=["data", "xresnet", "extract", "evaluate", "figures"])
+                    default=["data", "xresnet", "extract", "evaluate", "figures", "report"])
     ap.add_argument("--B", type=int, default=C.BOOTSTRAP_B)
     ap.add_argument("--xresnet-epochs", type=int, default=12)
     a = ap.parse_args()
@@ -53,6 +54,8 @@ def main():
         sh("src.evaluate", "--B", str(a.B))
     if "figures" in a.steps:
         sh("src.figures")
+    if "report" in a.steps:
+        sh("src.report")
 
 
 if __name__ == "__main__":

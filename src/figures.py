@@ -92,9 +92,9 @@ def fig1_design():
     box(24, 4, 22, 34, "Wearable shifts", "Lead reduction\nlead I, lead II\n\n"
         "Noise (NSTDB / synthetic)\nbaseline wander,\nelectrode motion, muscle,\nmains, white\n"
         "SNR 12 / 6 / 0 dB\n\nBand-limiting\nlow-pass 40 / 25 / 15 Hz\n\nComposite: lead I + noise")
-    box(50.5, 4, 21, 34, "Frozen encoders", "ECGFounder (12- & 1-lead)\nHuBERT-ECG\nST-MEM\n\n"
+    box(50.5, 4, 21, 34, "Frozen models", "ECGFounder (12- & 1-lead)\nHuBERT-ECG\nST-MEM\n\n"
         "Supervised xresnet1d50\n(3 seeds)\nRandom convolution\n(5 seeds)\nHandcrafted features")
-    box(76, 4, 23.5, 34, "Evaluation", "Linear probe per scenario:\n12-lead | naive |\nlead-matched\n\n"
+    box(76, 4, 23.5, 34, "Evaluation", "Logistic classifier:\n12-lead | 12-lead reused |\nlead-matched\n\n"
         "AUROC, sens/spec/PPV/NPV\n(threshold fixed on val.)\nCalibration (ECE, Brier)\n"
         "Sex / age gaps\nRanking stability\n\nPatient-grouped paired\nbootstrap (B = 1000)")
     for x0, x1 in ((20.3, 23.4), (46.8, 49.9), (72.3, 75.4)):
@@ -110,8 +110,8 @@ def fig2_single_lead():
         fams = [f for f in FAM if get(df, "12lead", "clean", f) is not None]
         x = np.arange(len(fams))
         w = 0.19
-        series = [("naive", "leadI", "Naive, lead I", 0.45), ("matched", "leadI", "Matched, lead I", 1.0),
-                  ("naive", "leadII", "Naive, lead II", 0.45), ("matched", "leadII", "Matched, lead II", 1.0)]
+        series = [("naive", "leadI", "Lead I, reused", 0.45), ("matched", "leadI", "Lead I, matched", 1.0),
+                  ("naive", "leadII", "Lead II, reused", 0.45), ("matched", "leadII", "Lead II, matched", 1.0)]
         for j, (scen, cond, lab, alpha) in enumerate(series):
             for i, f in enumerate(fams):
                 r = get(df, scen, cond, f)
@@ -169,7 +169,6 @@ def snr_panels(ds, name):
         ax.set_ylabel("Macro AUROC")
     fig.legend(handles=legend_handles(fams), loc="lower center", ncol=len(fams),
                bbox_to_anchor=(0.5, -0.04), fontsize=7)
-    fig.suptitle(f"{DSN[ds]}: 12-lead input under noise and band-limiting", fontsize=9, y=1.0)
     fig.tight_layout(rect=(0, 0.04, 1, 1))
     save(fig, name)
 
@@ -213,8 +212,8 @@ def fig5_reliability():
     Y = P["Yte"]
     reps = [("xresnet1d50", "xresnet1d50", "xresnet1d50"), ("hubert_small", "hubert_small", "hubert_small"),
             ("ecgfounder", "ecgfounder_12lead", "ecgfounder_1lead")]
-    panels = [(("12lead", "clean"), 1, "Clean 12-lead"), (("matched", "leadI"), 2, "Lead I (matched probe)"),
-              (("12lead", "em@6dB"), 1, "12-lead + electrode motion 6 dB")]
+    panels = [(("12lead", "clean"), 1, "Clean 12-lead"), (("matched", "leadI"), 2, "Lead I (lead-matched classifier)"),
+              (("12lead", "ma@6dB"), 1, "12-lead + muscle artefact 6 dB")]
     fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.6), sharey=True)
     for ax, ((scen, cond), which, title) in zip(axes, panels):
         ax.plot([0, 1], [0, 1], color=INK2, lw=0.8, ls=":")
@@ -251,7 +250,7 @@ def fig6_cinc():
                                           ((ct.encoder == "ecgfounder_12lead") & (ct.scenario != "chapman->naive"))))
     ct = ct[keep & ~ct.encoder.str.contains("hubert_small_")]
     g = ct.groupby(["family", "scenario"]).mean(numeric_only=True).reset_index()
-    scen = [("chapman->naive", "Chapman 12-lead probe", 0.45), ("chapman->matched", "Chapman lead-I probe", 1.0),
+    scen = [("chapman->naive", "Chapman 12-lead classifier reused", 0.45), ("chapman->matched", "Chapman lead-I classifier", 1.0),
             ("in-device 5-fold CV", "In-device ceiling (5-fold CV)", None)]
     fams = [f for f in FAM if f in set(g.family)]
     fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.8), gridspec_kw={"width_ratios": [3, 2, 2]})
@@ -335,7 +334,8 @@ def figS_hubert():
                 if len(r):
                     r = r.iloc[0]
                     ax.bar(i + (j - 0.5) * 0.35, r.auroc - 0.4, 0.32, bottom=0.4, color=COL["hubert_small"],
-                           alpha=a, edgecolor="white", label=scen if i == 0 else None)
+                           alpha=a, edgecolor="white",
+                           label={"naive": "12-lead classifier reused", "matched": "lead-I classifier"}[scen] if i == 0 else None)
                     ax.plot([i + (j - 0.5) * 0.35] * 2, [r.lo, r.hi], color=INK, lw=0.7)
         ax.set_xticks(range(len(modes)), modes); ax.set_ylim(0.4, 1)
         ax.set_title(DSN[ds], fontsize=9, color=INK); ax.grid(axis="x", visible=False)

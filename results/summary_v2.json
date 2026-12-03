@@ -1,0 +1,31 @@
+{
+  "ptbxl": {
+    "n_test": 2158,
+    "n_train_probe": 4000,
+    "n_val": 2146,
+    "prevalence": {
+      "NORM": 0.4462,
+      "MI": 0.2549,
+      "STTC": 0.2414,
+      "CD": 0.2298,
+      "HYP": 0.1214
+    }
+  },
+  "chapman": {
+    "n_test": 1023,
+    "n_train_probe": 4000,
+    "n_val": 1022,
+    "prevalence": {
+      "SB": 0.4008,
+      "SR": 0.1691,
+      "AFIB": 0.2014,
+      "GSVT": 0.2287
+    }
+  },
+  "cinc2017": {
+    "n_af": 758,
+    "n_normal": 5076,
+    "n_noisy": 279,
+    "n_other": 2415
+  }
+}

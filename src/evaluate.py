@@ -85,16 +85,22 @@ def predictions(ds, sd):
     """{(scenario, cond): {enc: (P, thresholds)}} and probes {(enc, cfg): probe}."""
     Ytr, Yva = sd["train"][0], sd["val"][0]
     preds, probes = {}, {}
+    # unique (embedding source, lead config) fits, run in parallel; the HuBERT variants
+    # share their parent's 12-lead embeddings, so that probe is fitted once
+    want = {}
     for enc in ALL_ENC:
         for cfg in ("12lead", "leadI", "leadII"):
             if enc == "ecgfounder_1lead" and cfg == "12lead":
                 continue
-            src = enc
-            if cfg == "12lead" and enc in X.ALIAS_PARENT:
-                src = X.ALIAS_PARENT[enc]
-            pr = fit_probe(ds, src, cfg, Ytr, Yva)
-            if pr is not None:
-                probes[(enc, cfg)] = pr
+            src = X.ALIAS_PARENT.get(enc, enc) if cfg == "12lead" else enc
+            want[(enc, cfg)] = (src, cfg)
+    uniq = sorted(set(want.values()))
+    fitted = Parallel(n_jobs=6)(delayed(fit_probe)(ds, src, cfg, Ytr, Yva) for src, cfg in uniq)
+    fitted = dict(zip(uniq, fitted))
+    for key, sc in want.items():
+        if fitted[sc] is not None:
+            probes[key] = fitted[sc]
+    for enc in ALL_ENC:
         p12 = probes.get((enc, "12lead"))
         if p12 is not None:
             for cond in ["clean"] + K.noise_conditions():
@@ -332,7 +338,8 @@ def main():
     ap.add_argument("--datasets", nargs="+", default=["ptbxl", "chapman"])
     a = ap.parse_args()
     T = C.TABLES_DIR
-    summary = {}
+    sp = C.RESULTS_DIR / "summary_v2.json"           # merge across separate runs
+    summary = json.loads(sp.read_text()) if sp.exists() else {}
     probes_by_ds = {}
     for ds in a.datasets:
         t0 = time.time()

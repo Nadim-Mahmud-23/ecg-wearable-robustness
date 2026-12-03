@@ -15,6 +15,7 @@ v2 changes vs the v1 (BSPC) protocol (kept under results/v1_bspc/):
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ WEIGHTS_DIR = THIRD_PARTY / "weights"
 
 DATA_RAW = PROJECT_ROOT / "data" / "raw"
 DATA_PROCESSED = PROJECT_ROOT / "data" / "processed"
-EMBEDDINGS_DIR = PROJECT_ROOT / "embeddings"
+EMBEDDINGS_DIR = Path(os.environ.get("ECG_EMBEDDINGS_DIR", PROJECT_ROOT / "embeddings"))
 RESULTS_DIR = PROJECT_ROOT / "results"
 FIGURES_DIR = RESULTS_DIR / "figures"
 TABLES_DIR = RESULTS_DIR / "tables"

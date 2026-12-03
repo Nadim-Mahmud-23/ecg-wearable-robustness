@@ -40,10 +40,13 @@ in `results/v1_bspc/`.
   - `metrics.py`, `bootstrap.py` — metrics and the patient-grouped paired bootstrap
   - `evaluate.py` — scenarios, tables, rankings, subgroup analysis, CinC 2017 analysis
   - `figures.py` — manuscript and supplementary figures (300 dpi PNG + PDF)
+  - `report.py` — `results/RESULTS_DIGEST.md` (every number quoted in the manuscript) and the
+    LaTeX tables (`table1.tex`, `supp_tables.tex`)
 - **`run_experiments.py`** — one-command driver for all steps.
-- **`scripts/`** — `download_data.sh` (all four PhysioNet databases) and
-  `train_xresnet_seeds.sh` (the three xresnet1d50 seeds).
-- **`results/`** — `tables/*.csv`, `figures/*.{png,pdf}`, `predictions/*.pkl`,
+- **`scripts/`** — `download_data.sh` (all four PhysioNet databases),
+  `train_xresnet_seeds.sh` (the three xresnet1d50 seeds), and two chaining helpers
+  (`extract_xresnet_after_training.sh`, `finish_after_extract.sh`) used for the unattended run.
+- **`results/`** — `tables/*.csv`, `figures/*.{png,pdf}`, `RESULTS_DIGEST.md`,
   `summary_v2.json`; `v1_bspc/` holds the version-1 outputs and code.
 
 Not included: datasets, model weights and cached embeddings (see below).
@@ -77,6 +80,7 @@ Processed caches go to `data/processed/`.
 python run_experiments.py                       # data -> xresnet -> extract -> evaluate -> figures
 python run_experiments.py --steps evaluate figures
 python run_experiments.py --B 200               # quicker bootstrap for a smoke run
+python -m src.report                            # results digest + LaTeX tables
 ```
 
 Extraction is idempotent and resumable (atomic writes; cached embeddings are reused).
