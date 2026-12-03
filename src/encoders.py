@@ -1,392 +1,392 @@
 """
-Frozen encoders that map (N, 12, L) ECG -> (N, D) embeddings.
+Frozen feature extractors (v2).  Contract:
 
-Three encoders are provided:
+    enc.encode(X, present) -> (N, D) float32
+        X       : (N, 12, 5000) float array, 500 Hz, mV; absent leads are zero
+        present : list of lead indices actually recorded (e.g. [0] for lead I)
 
-1. HandcraftedEncoder   - per-lead statistical + spectral band-power features.
-                          Fast, no weights, a strong classical baseline.
-2. RandomConvEncoder    - ROCKET-inspired stack of *random, frozen* 1-D conv
-                          kernels + global pooling. Runs on MPS. A recognised
-                          random-feature baseline for time series.
-3. RealFMEncoder        - a template. Subclass it to wrap a pretrained ECG
-                          foundation model (HuBERT-ECG / ST-MEM / ECG-FM, ...)
-                          and you get the full "foundation-model" study.
+Every encoder applies its authors' own preprocessing at the native 500 Hz rate.
+Encoders that can natively use a lead subset (ECGFounder single-lead model,
+ST-MEM with lead-specific embeddings, HuBERT-ECG lead-frame pooling) use
+`present`; the others see the zero-filled 12-lead tensor, which is what a
+12-lead model receives when deployed on a single-lead device.
 
-All encoders expose .name and .encode(X) -> np.ndarray of shape (N, D).
-The whole point of freezing them is that embeddings are extracted *once*; every
-downstream probe and corruption then operates on cheap fixed vectors.
+No encoder is ever trained here except the supervised xresnet1d reference,
+which is trained once on the PTB-XL training folds (src/train_xresnet.py) and
+then frozen like the others.
 """
 from __future__ import annotations
 
+import sys
 from abc import ABC, abstractmethod
 
 import numpy as np
+from scipy.signal import butter, filtfilt, firwin, iirnotch, resample_poly, sosfiltfilt
 
 from . import config as C
 from .utils import get_device
 
+CHUNK = 256
+
 
 class BaseEncoder(ABC):
-    name: str = "base"
+    name = "base"
+    single_lead_only = False       # True -> only valid when len(present) == 1
+    family = "baseline"
 
     @abstractmethod
-    def encode(self, X: np.ndarray) -> np.ndarray:
-        """X: (N, 12, L) -> embeddings (N, D)."""
-        raise NotImplementedError
+    def _encode(self, X: np.ndarray, present: list) -> np.ndarray: ...
+
+    def encode(self, X, present=None):
+        present = list(range(12)) if present is None else list(present)
+        outs = []
+        for i in range(0, len(X), CHUNK):
+            xb = np.asarray(X[i:i + CHUNK], dtype=np.float32)
+            outs.append(np.asarray(self._encode(xb, present), dtype=np.float32))
+        out = np.concatenate(outs, 0)
+        return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+
+    def valid_for(self, present) -> bool:
+        return (len(present) == 1) if self.single_lead_only else True
 
 
 # --------------------------------------------------------------------------- #
-# 1. Handcrafted spectral + statistical features
+# Baselines
 # --------------------------------------------------------------------------- #
 class HandcraftedEncoder(BaseEncoder):
+    """Per-lead time-domain statistics + relative band powers (12 x 11 = 132-d)."""
     name = "handcrafted"
+    BANDS = [(0.0, 1.0), (1.0, 4.0), (4.0, 15.0), (15.0, 40.0), (40.0, 150.0)]
 
-    # Frequency bands (Hz) for band-power features.
-    BANDS = [(0.0, 1.0), (1.0, 4.0), (4.0, 15.0), (15.0, 40.0)]
-
-    def encode(self, X: np.ndarray) -> np.ndarray:
-        X = np.asarray(X, dtype=np.float32)
-        N, n_leads, L = X.shape
-        fs = C.SAMPLING_RATE
-
-        # Time-domain stats (vectorised over N and leads).
-        mean = X.mean(-1)
-        std = X.std(-1)
+    def _encode(self, X, present):
+        mean, std = X.mean(-1), X.std(-1)
         ptp = X.max(-1) - X.min(-1)
         rms = np.sqrt((X ** 2).mean(-1))
-        # Robust higher-order shape descriptors.
         x0 = X - mean[..., None]
-        denom = (std[..., None] ** 3 + 1e-8)
-        skew = (x0 ** 3).mean(-1) / denom.squeeze(-1)
-        denom4 = (std[..., None] ** 4 + 1e-8)
-        kurt = (x0 ** 4).mean(-1) / denom4.squeeze(-1)
-
-        # Frequency-domain band powers via rFFT.
-        freqs = np.fft.rfftfreq(L, d=1.0 / fs)
-        psd = np.abs(np.fft.rfft(X, axis=-1)) ** 2  # (N, leads, F)
-        total = psd.sum(-1) + 1e-8
-        band_feats = []
-        for lo, hi in self.BANDS:
-            sel = (freqs >= lo) & (freqs < hi)
-            bp = psd[..., sel].sum(-1) / total   # relative band power, (N, leads)
-            band_feats.append(bp)
-
-        feats = [mean, std, ptp, rms, skew, kurt] + band_feats  # each (N, leads)
-        F = np.concatenate([f.reshape(N, -1) for f in feats], axis=1)
-        return np.nan_to_num(F, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+        skew = (x0 ** 3).mean(-1) / (std ** 3 + 1e-8)
+        kurt = (x0 ** 4).mean(-1) / (std ** 4 + 1e-8)
+        freqs = np.fft.rfftfreq(X.shape[-1], 1.0 / C.FS)
+        psd = np.abs(np.fft.rfft(X, axis=-1)) ** 2
+        tot = psd.sum(-1) + 1e-8
+        bands = [psd[..., (freqs >= lo) & (freqs < hi)].sum(-1) / tot for lo, hi in self.BANDS]
+        F = [mean, std, ptp, rms, skew, kurt] + bands
+        return np.concatenate([f.reshape(len(X), -1) for f in F], 1)
 
 
-# --------------------------------------------------------------------------- #
-# 1b. Raw down-sampled waveform (classic naive baseline)
-# --------------------------------------------------------------------------- #
 class RawDownsampleEncoder(BaseEncoder):
-    """Flattened, decimated raw waveform across all 12 leads.
-
-    A standard naive baseline ('raw signal + linear classifier'). It is
-    information-rich on clean 12-lead data but, because it concatenates every
-    lead, it is highly fragile when leads disappear (single-lead) -- a
-    different robustness profile from the other encoders, which is exactly what
-    makes rank-stability interesting.
-    """
+    """Flattened raw waveform decimated to 12.5 Hz (12 x 125 = 1500-d). Floor."""
     name = "raw_downsample"
 
-    def __init__(self, decim: int = 8):
-        self.decim = decim
-
-    def encode(self, X: np.ndarray) -> np.ndarray:
-        X = np.asarray(X, dtype=np.float32)
-        Xd = X[:, :, ::self.decim]                      # (N, 12, L/decim)
-        return Xd.reshape(X.shape[0], -1).astype(np.float32)
+    def _encode(self, X, present):
+        return X[:, :, ::40].reshape(len(X), -1)
 
 
-# --------------------------------------------------------------------------- #
-# 2. ROCKET-inspired random convolutional encoder (frozen)
-# --------------------------------------------------------------------------- #
 class RandomConvEncoder(BaseEncoder):
-    name = "random_conv"
+    """ROCKET-style frozen random 1-D conv stack at 100 Hz (avg+max pool, 256-d)."""
+    family = "random"
 
-    def __init__(self, out_channels=128, seed=C.SEED, batch_size=256):
+    def __init__(self, seed=C.SEED, out_channels=128):
         import torch
         import torch.nn as nn
-
-        self.torch = torch
-        self.device = get_device()
-        self.batch_size = batch_size
-
+        self.torch, self.device = torch, get_device()
+        self.name = "random_conv" if seed == C.SEED else f"random_conv_s{seed}"
+        self.seed = seed
         g = torch.Generator().manual_seed(seed)
 
-        def conv(cin, cout, k, dilation):
-            pad = (k - 1) // 2 * dilation
-            m = nn.Conv1d(cin, cout, kernel_size=k, padding=pad, dilation=dilation)
-            # Deterministic random init, then freeze.
+        def conv(cin, cout, k, d):
+            m = nn.Conv1d(cin, cout, k, padding=(k - 1) // 2 * d, dilation=d)
             with torch.no_grad():
                 m.weight.copy_(torch.randn(m.weight.shape, generator=g) * 0.1)
                 m.bias.copy_(torch.randn(m.bias.shape, generator=g) * 0.05)
-            for p in m.parameters():
-                p.requires_grad_(False)
+            m.requires_grad_(False)
             return m
+        self.net = nn.Sequential(conv(12, 64, 7, 1), nn.ReLU(), conv(64, out_channels, 7, 2),
+                                 nn.ReLU(), conv(out_channels, out_channels, 7, 4),
+                                 nn.ReLU()).to(self.device).eval()
 
-        self.net = nn.Sequential(
-            conv(C.N_LEADS, 64, 7, 1), nn.ReLU(),
-            conv(64, out_channels, 7, 2), nn.ReLU(),
-            conv(out_channels, out_channels, 7, 4), nn.ReLU(),
-        ).to(self.device).eval()
-        self.out_dim = out_channels * 2  # avg-pool + max-pool concatenated
-
-    def _normalize(self, x):
-        # Per-record, per-lead z-score (ROCKET-style input normalisation).
-        m = x.mean(-1, keepdim=True)
-        s = x.std(-1, keepdim=True) + 1e-6
-        return (x - m) / s
-
-    def encode(self, X: np.ndarray) -> np.ndarray:
+    def _encode(self, X, present):
         torch = self.torch
-        X = np.asarray(X, dtype=np.float32)
-        embs = []
         with torch.no_grad():
-            for i in range(0, len(X), self.batch_size):
-                xb = torch.from_numpy(X[i:i + self.batch_size]).to(self.device)
-                xb = self._normalize(xb)
-                h = self.net(xb)                       # (B, Ch, L')
-                avg = h.mean(-1)                        # (B, Ch)
-                mx = h.max(-1).values                   # (B, Ch)
-                emb = torch.cat([avg, mx], dim=-1)      # (B, 2*Ch)
-                embs.append(emb.cpu().numpy())
-        return np.concatenate(embs, axis=0).astype(np.float32)
+            x = torch.from_numpy(X).to(self.device)
+            x = torch.nn.functional.avg_pool1d(x, 5)                    # 500 -> 100 Hz
+            x = (x - x.mean(-1, keepdim=True)) / (x.std(-1, keepdim=True) + 1e-6)
+            h = self.net(x)
+            return torch.cat([h.mean(-1), h.amax(-1)], -1).cpu().numpy()
 
 
 # --------------------------------------------------------------------------- #
-# 3. Real foundation-model template  (plug in HuBERT-ECG / ST-MEM / ECG-FM)
+# HuBERT-ECG (Coppola et al. 2024) -- exact port of the repository pipeline
 # --------------------------------------------------------------------------- #
-class RealFMEncoder(BaseEncoder):
-    """Template wrapper for a pretrained ECG foundation model.
-
-    To turn this study into the full 'foundation-model' version, implement
-    _load_model() and encode(). The only contract is:
-
-        encode(X: np.ndarray (N, 12, L)) -> np.ndarray (N, D)
-
-    Everything else in the pipeline (probes, corruptions, metrics) is agnostic
-    to how the embedding was produced, so adding an FM is a drop-in change.
-
-    --- Worked example: HuBERT-ECG (HuggingFace) ----------------------------
-        # pip install transformers safetensors
-        # The HuBERT-ECG repo (github.com/Edoardo-BS/HuBERT-ECG) publishes
-        # base/large checkpoints. Load the model, run a forward pass, and
-        # mean-pool the last hidden state over time:
-        #
-        #   from transformers import AutoModel
-        #   self.model = AutoModel.from_pretrained(repo_id, trust_remote_code=True)
-        #   self.model.to(self.device).eval()
-        #   ...
-        #   with torch.no_grad():
-        #       out = self.model(xb)                 # xb: (B, 12, L) or (B, L)
-        #       hidden = out.last_hidden_state       # (B, T, H)
-        #       emb = hidden.mean(dim=1)             # (B, H)
-        #
-        # NOTE: each FM has its own expected input (sampling rate, lead order,
-        # normalisation, single- vs multi-lead). Check the model card and adapt
-        # _preprocess() below. Many ECG FMs expect 500 Hz; if so, resample the
-        # 100 Hz PTB-XL signals first (scipy.signal.resample) or load the
-        # records500/ variant.
-    -------------------------------------------------------------------------
-    """
-
-    def __init__(self, name="ecg_fm", repo_id=None, expected_fs=None,
-                 batch_size=64):
-        self.name = name
-        self.repo_id = repo_id
-        self.expected_fs = expected_fs
-        self.batch_size = batch_size
-        self.device = get_device()
-        self.model = None  # call _load_model() in your subclass
-
-    def _load_model(self):
-        raise NotImplementedError(
-            "RealFMEncoder is a template. Subclass it and implement _load_model() "
-            "and encode() for your chosen ECG foundation model. See the docstring "
-            "for a HuBERT-ECG example, and README.md for pointers to ECG-FM and "
-            "ST-MEM checkpoints."
-        )
-
-    def _preprocess(self, X: np.ndarray) -> np.ndarray:
-        """Adapt PTB-XL (100 Hz, 12-lead) to the FM's expected input."""
-        # Example: resample to the FM's rate if needed.
-        if self.expected_fs and self.expected_fs != C.SAMPLING_RATE:
-            from scipy.signal import resample
-            new_len = int(X.shape[-1] * self.expected_fs / C.SAMPLING_RATE)
-            X = resample(X, new_len, axis=-1)
-        return X.astype(np.float32)
-
-    def encode(self, X: np.ndarray) -> np.ndarray:
-        raise NotImplementedError(
-            "Implement encode() in your RealFMEncoder subclass (see docstring)."
-        )
-
-
-# --------------------------------------------------------------------------- #
-# 4. HuBERT-ECG: a real, frozen ECG foundation model
-# --------------------------------------------------------------------------- #
-# Reference:
-#   Coppola et al., "HuBERT-ECG as a self-supervised foundation model for broad
-#   and scalable cardiac application", medRxiv 2024.11.14.24317328.
-#   Weights: https://huggingface.co/Edoardo-BS/hubert-ecg-small  (CC BY-NC 4.0)
-#   Code:    https://github.com/Edoar-do/HuBERT-ECG
-#
-# The exact preprocessing below is a faithful replication of the repo's own
-# utilities (hubert_ecg/utils.py :: ecg_preprocessing / apply_filter / scaling
-# and hubert_ecg/dataset.py :: crop -> flatten -> decimate). Keeping it byte-for
-# -byte compatible with the pretraining pipeline is the single most important
-# correctness step; a wrong normalisation silently collapses AUROC to chance.
-#
-# Pipeline (per record), starting from the canonical (12, 1000) 100 Hz / mV
-# tensor that every encoder in this study consumes:
-#   1. Band-pass FIR filter 0.05-47 Hz (order = 0.3*fs), per lead   [apply_filter]
-#   2. Resample to 500 Hz                                           [ecg_preprocessing]
-#   3. Per-lead min-max scaling to [-1, 1]                          [scaling]
-#   4. Crop a 5 s window (2500 samples @ 500 Hz)                    [ECGDataset]
-#   5. Flatten the (12, 2500) window to 1-D in lead order (30000,)  [ECGDataset]
-#   6. Decimate by 5  ->  6000 samples (12 leads x 500 @ 100 Hz)    [ECGDataset]
-# The 6000-vector is the model's input_values. We mean-pool the last hidden
-# state over time to a fixed 512-d embedding. By default we average the
-# embeddings of the two non-overlapping 5 s windows (0-5 s and 5-10 s), which is
-# the repo's documented test-time-augmentation scheme (dataset.return_full_length).
-
-# The exact Hugging Face revision the study was run against (pinned for
-# reproducibility; see RUN_SUMMARY.md).
-HUBERT_ECG_REVISIONS = {
-    "Edoardo-BS/hubert-ecg-small": "eca1c5af82da493a86a2bf0a89733234c9c3617d",
-    "Edoardo-BS/hubert-ecg-base": "8ffa1ad3593366ca45f5351d75317d4ff8f14465",
-}
-
-
-def _hubert_apply_filter(ecg_signal: np.ndarray, band_pass, fs: int) -> np.ndarray:
-    """Band-pass FIR filter -- exact port of hubert_ecg.utils.apply_filter."""
-    from biosppy.signals.tools import filter_signal
-    order = int(0.3 * fs)
-    out, _, _ = filter_signal(
-        signal=ecg_signal, ftype="FIR", band="bandpass",
-        order=order, frequency=band_pass, sampling_rate=fs,
-    )
-    return out
-
-
-def _hubert_scaling(seq: np.ndarray, smooth: float = 1e-8) -> np.ndarray:
-    """Per-lead min-max scaling to [-1, 1] -- exact port of utils.scaling.
-
-    seq: (..., 12, L). Scaling is over the last axis, independently per lead.
-    """
-    mn = np.min(seq, axis=-1, keepdims=True)
-    mx = np.max(seq, axis=-1, keepdims=True)
-    return 2.0 * (seq - mn) / (mx - mn + smooth) - 1.0
-
-
 class HubertECGEncoder(BaseEncoder):
-    """Frozen HuBERT-ECG foundation-model encoder.
+    """Frozen HuBERT-ECG, mean-pooled last hidden state, two 5 s windows averaged.
 
-    Contract is identical to the other encoders: encode((N, 12, L)) -> (N, D)
-    with D = hidden_size = 512. The model is loaded once, all parameters are
-    frozen (requires_grad=False), and every forward pass runs under
-    torch.no_grad() with model.eval() -- no fine-tuning ever happens.
+    Pipeline (hubert_ecg/utils.py::ecg_preprocessing + dataset.py):
+      FIR band-pass 0.05-47 Hz (order 0.3*fs, zero-phase, as biosppy.filter_signal)
+      -> (already 500 Hz) -> per-lead min-max scaling to [-1, 1]
+      -> 5 s window (12 x 2500) -> flatten in lead order -> decimate x5 -> 6000.
+
+    missing_mode controls absent (zeroed) leads, which the repo's min-max scaling
+    maps to a constant -1:
+      "repo"     : unchanged repository behaviour (absent leads = -1)
+      "zero"     : absent leads set to 0 after scaling
+      "leadpool" : repository input, but mean-pool only the frames that cover the
+                   present leads (the flattened input is lead-ordered)
     """
+    family = "foundation"
 
-    def __init__(self, repo_id: str = "Edoardo-BS/hubert-ecg-small",
-                 revision: str | None = None, batch_size: int = 128,
-                 chunk_records: int = 256, window_mode: str = "two_windows",
-                 name: str | None = None):
+    def __init__(self, repo_id="Edoardo-BS/hubert-ecg-small", missing_mode="repo",
+                 batch_size=64):
         import torch
         from transformers import AutoModel
-
-        self.torch = torch
+        self.torch, self.device, self.bs = torch, get_device(), batch_size
+        size = repo_id.split("-")[-1]
+        self.name = f"hubert_{size}" + ("" if missing_mode == "repo" else f"_{missing_mode}")
+        self.missing_mode = missing_mode
         self.repo_id = repo_id
-        self.revision = revision or HUBERT_ECG_REVISIONS.get(repo_id)
-        self.batch_size = batch_size
-        self.chunk_records = chunk_records
-        assert window_mode in ("two_windows", "first", "center")
-        self.window_mode = window_mode
-        # e.g. "hubert_ecg_small" so cache keys / tables read cleanly.
-        self.name = name or ("hubert_ecg_" + repo_id.split("/")[-1].replace("hubert-ecg-", ""))
-        self.device = get_device()
+        self.revision = C.HUBERT_REVISIONS[repo_id]
+        m = AutoModel.from_pretrained(repo_id, revision=self.revision, trust_remote_code=True)
+        m.eval().requires_grad_(False)
+        self.model = m.to(self.device)
+        order = int(0.3 * C.FS)
+        order += order % 2 == 0
+        self.fir = firwin(numtaps=order, cutoff=[0.05 / (C.FS / 2), 47.0 / (C.FS / 2)],
+                          pass_zero=False)
 
-        # HuBERT-ECG operates on the 100 Hz path: 5 s x 12 leads = 6000 samples.
-        self.samples_5s_500hz = 2500      # 5 s @ 500 Hz, per lead
-        self.decimate_factor = 5          # 500 Hz -> 100 Hz
-        self.band_pass = [0.05, 47.0]
+    def _windows(self, X, present):
+        from scipy.signal import decimate
+        Xf = filtfilt(self.fir, [1.0], X.astype(np.float64), axis=-1)
+        mn, mx = Xf.min(-1, keepdims=True), Xf.max(-1, keepdims=True)
+        Xs = 2.0 * (Xf - mn) / (mx - mn + 1e-8) - 1.0
+        if self.missing_mode == "zero":
+            absent = [i for i in range(12) if i not in present]
+            Xs[:, absent, :] = 0.0
+        wins = []
+        for s in (0, 2500):
+            flat = Xs[:, :, s:s + 2500].reshape(len(X), -1)
+            wins.append(np.ascontiguousarray(decimate(flat, 5, axis=-1), dtype=np.float32))
+        return wins
 
-        model = AutoModel.from_pretrained(
-            repo_id, revision=self.revision, trust_remote_code=True)
-        model.eval()
-        for p in model.parameters():
-            p.requires_grad_(False)
-        self.model = model.to(self.device)
-        self.out_dim = int(model.config.hidden_size)
-
-    # -- preprocessing ----------------------------------------------------- #
-    def _to_model_windows(self, X: np.ndarray):
-        """(chunk, 12, L@100Hz mV) -> list of (chunk, 6000) window inputs."""
-        from scipy.signal import resample, decimate
-        n, n_leads, L = X.shape
-        fs = C.SAMPLING_RATE  # 100
-
-        # 1. band-pass filter every lead of every record in one vectorised call
-        Xf = _hubert_apply_filter(
-            X.reshape(n * n_leads, L).astype(np.float64), self.band_pass, fs)
-        Xf = Xf.reshape(n, n_leads, L)
-
-        # 2. resample 100 Hz -> 500 Hz
-        new_len = int(round(L * (500.0 / fs)))
-        Xr = resample(Xf, new_len, axis=-1)
-
-        # 3. per-lead min-max scaling to [-1, 1]
-        Xs = _hubert_scaling(Xr)
-
-        # 4. choose 5 s window(s) of 2500 samples @ 500 Hz
-        w = self.samples_5s_500hz
-        if self.window_mode == "two_windows":
-            starts = [0, w] if Xs.shape[-1] >= 2 * w else [0]
-        elif self.window_mode == "center":
-            starts = [max(0, (Xs.shape[-1] - w) // 2)]
-        else:  # "first"
-            starts = [0]
-
-        windows = []
-        for s in starts:
-            win = Xs[:, :, s:s + w]                       # (n, 12, 2500)
-            if win.shape[-1] < w:                         # pad short tail crop
-                win = np.pad(win, ((0, 0), (0, 0), (0, w - win.shape[-1])))
-            # 5. flatten to 1-D in lead order, then 6. decimate 500->100 Hz
-            flat = win.reshape(n, -1)                     # (n, 30000)
-            dec = decimate(flat, self.decimate_factor, axis=-1)  # (n, 6000)
-            windows.append(np.ascontiguousarray(dec, dtype=np.float32))
-        return windows
-
-    def _embed_window(self, inp: np.ndarray) -> np.ndarray:
-        """(n, 6000) -> (n, D) mean-pooled last hidden state."""
+    def _encode_both(self, X, present):
+        """Return (mean over all frames, mean over present-lead frames) from ONE
+        forward pass; the two only differ in pooling."""
         torch = self.torch
+        full, lp = [], []
+        for w in self._windows(X, present):
+            of, ol = [], []
+            with torch.no_grad():
+                for i in range(0, len(w), self.bs):
+                    h = self.model(torch.from_numpy(w[i:i + self.bs]).to(self.device)).last_hidden_state
+                    of.append(h.mean(1).float().cpu().numpy())
+                    if len(present) < 12:
+                        T = h.shape[1]
+                        idx = sorted({t for k in present
+                                      for t in range(int(np.floor(k * T / 12)),
+                                                     int(np.ceil((k + 1) * T / 12)))})
+                        ol.append(h[:, idx, :].mean(1).float().cpu().numpy())
+                    else:
+                        ol.append(of[-1])
+            full.append(np.concatenate(of))
+            lp.append(np.concatenate(ol))
+        return np.mean(full, 0), np.mean(lp, 0)
+
+    def _encode(self, X, present):
+        f, l = self._encode_both(X, present)
+        return l if self.missing_mode == "leadpool" else f
+
+    def encode_both(self, X, present):
+        """Chunked (repo-pooled, lead-pooled) embeddings; valid for missing_mode='repo'."""
+        assert self.missing_mode == "repo"
+        present = list(present)
+        F_, L_ = [], []
+        for i in range(0, len(X), CHUNK):
+            f, l = self._encode_both(np.asarray(X[i:i + CHUNK], dtype=np.float32), present)
+            F_.append(f); L_.append(l)
+        clean = lambda a: np.nan_to_num(np.concatenate(a).astype(np.float32), nan=0.0,
+                                        posinf=0.0, neginf=0.0)
+        return clean(F_), clean(L_)
+
+
+# --------------------------------------------------------------------------- #
+# ECGFounder (Li et al., NEJM AI 2025) -- 12-lead and single-lead checkpoints
+# --------------------------------------------------------------------------- #
+def _ecgfounder_preprocess(X):
+    """Exact port of ECGFounder util.filter_bandpass + z-score (fs = 500)."""
+    b, a = iirnotch(50, 30, C.FS)
+    X = filtfilt(b, a, X.astype(np.float64), axis=-1)
+    b, a = butter(N=4, Wn=[0.67, 40], btype="bandpass", fs=C.FS)
+    X = filtfilt(b, a, X, axis=-1)
+    k = int(0.4 * C.FS) + 1
+    k += k % 2 == 0
+    # exact scipy.signal.medfilt (zero-padded edges) via a fast moving median
+    import bottleneck as bn
+    p = k // 2
+    base = bn.move_median(np.pad(X, ((0, 0), (0, 0), (p, p))), window=k, axis=-1)[..., k - 1:]
+    X = X - base
+    mu = X.mean(axis=(1, 2), keepdims=True)
+    sd = X.std(axis=(1, 2), keepdims=True)
+    return ((X - mu) / (sd + 1e-8)).astype(np.float32)
+
+
+class ECGFounderEncoder(BaseEncoder):
+    family = "foundation"
+
+    def __init__(self, n_leads=12, batch_size=64):
+        import torch
+        sys.path.insert(0, str(C.THIRD_PARTY / "ECGFounder"))
+        from net1d import Net1D
+        self.torch, self.device, self.bs = torch, get_device(), batch_size
+        self.n_leads = n_leads
+        self.single_lead_only = n_leads == 1
+        self.name = "ecgfounder_12lead" if n_leads == 12 else "ecgfounder_1lead"
+        m = Net1D(in_channels=n_leads, base_filters=64, ratio=1,
+                  filter_list=[64, 160, 160, 400, 400, 1024, 1024],
+                  m_blocks_list=[2, 2, 2, 3, 3, 4, 4], kernel_size=16, stride=2,
+                  groups_width=16, verbose=False, use_bn=False, use_do=False,
+                  n_classes=150, return_features=True)
+        pth = C.ECGFOUNDER_12 if n_leads == 12 else C.ECGFOUNDER_1
+        sd = torch.load(pth, map_location="cpu", weights_only=False)["state_dict"]
+        missing, unexpected = m.load_state_dict(sd, strict=False)
+        assert not [k for k in missing if not k.startswith("dense")], missing
+        m.eval().requires_grad_(False)
+        self.model = m.to(self.device)
+
+    def _encode(self, X, present):
+        torch = self.torch
+        Xin = X[:, present[:1], :] if self.n_leads == 1 else X
+        Xp = _ecgfounder_preprocess(Xin)
         outs = []
         with torch.no_grad():
-            for i in range(0, len(inp), self.batch_size):
-                xb = torch.from_numpy(inp[i:i + self.batch_size]).to(self.device)
-                hidden = self.model(xb).last_hidden_state   # (b, T, D)
-                emb = hidden.mean(dim=1)                     # (b, D)
-                outs.append(emb.float().cpu().numpy())
-        return np.concatenate(outs, axis=0)
+            for i in range(0, len(Xp), self.bs):
+                _, feat = self.model(torch.from_numpy(Xp[i:i + self.bs]).to(self.device))
+                outs.append(feat.float().cpu().numpy())
+        return np.concatenate(outs)
 
-    def encode(self, X: np.ndarray) -> np.ndarray:
-        X = np.asarray(X, dtype=np.float32)
+
+# --------------------------------------------------------------------------- #
+# ST-MEM (Na et al., ICLR 2024)
+# --------------------------------------------------------------------------- #
+class STMEMEncoder(BaseEncoder):
+    """Frozen ST-MEM ViT-B encoder (repo eval pipeline: 250 Hz, HP 0.67 / LP 40 Hz
+    5th-order Butterworth, three 9 s crops, per-crop standardisation, mean of the
+    encoder output over leads and patches, crops averaged).
+
+    native=True feeds only the present leads with their own lead embeddings
+    (ST-MEM's lead-indicating design); native=False feeds the zero-filled 12 leads.
+    """
+    family = "foundation"
+
+    def __init__(self, native=True, batch_size=32):
+        import torch
+        sys.path.insert(0, str(C.THIRD_PARTY / "ST-MEM"))
+        from models.encoder.st_mem_vit import st_mem_vit_base
+        self.torch, self.device, self.bs = torch, get_device(), batch_size
+        self.native = native
+        self.name = "st_mem" if native else "st_mem_zerofill"
+        m = st_mem_vit_base(num_leads=12, num_classes=None)
+        ck = torch.load(C.STMEM_ENCODER, map_location="cpu", weights_only=False)
+        sd = ck.get("model", ck)
+        missing, unexpected = m.load_state_dict(sd, strict=False)
+        assert not [k for k in missing if not k.startswith("head")], missing
+        m.eval().requires_grad_(False)
+        self.model = m.to(self.device)
+        self.hp = butter(5, 0.67, btype="highpass", fs=250, output="sos")
+        self.lp = butter(5, 40, btype="lowpass", fs=250, output="sos")
+
+    def _forward(self, x, lead_idx):
+        """ST_MEM_ViT.forward_encoding restricted to the given lead embeddings."""
+        torch = self.torch
+        from einops import rearrange
+        m = self.model
+        xe = m.to_patch_embedding(x)
+        b, nl, n, _ = xe.shape
+        xe = xe + m.pos_embedding[:, 1:n + 1, :].unsqueeze(1)
+        sep = m.sep_embedding[None, None, None, :]
+        ls = sep.expand(b, nl, -1, -1) + m.pos_embedding[:, :1, :].unsqueeze(1)
+        rs = sep.expand(b, nl, -1, -1) + m.pos_embedding[:, -1:, :].unsqueeze(1)
+        xe = torch.cat([ls, xe, rs], dim=2)
+        le = torch.stack([m.lead_embeddings[i] for i in lead_idx]).unsqueeze(0)
+        xe = xe + le.unsqueeze(2).expand(b, -1, n + 2, -1)
+        xe = rearrange(xe, "b c n p -> b (c n) p")
+        for i in range(m.depth):
+            xe = getattr(m, f"block{i}")(xe)
+        xe = rearrange(xe, "b (c n) p -> b c n p", c=nl)[:, :, 1:-1, :]
+        return m.norm(xe.mean(dim=(1, 2)))
+
+    def _encode(self, X, present):
+        torch = self.torch
+        leads = present if self.native else list(range(12))
+        x = resample_poly(X[:, leads, :].astype(np.float64), 1, 2, axis=-1)   # 250 Hz
+        x = sosfiltfilt(self.lp, sosfiltfilt(self.hp, x, axis=-1), axis=-1)
+        # centre 9 s crop (the repo's eval averages three crops; one crop is used
+        # here for compute reasons -- see Methods)
+        crops = [x[..., 125:125 + 2250]]
         embs = []
-        for c in range(0, len(X), self.chunk_records):
-            chunk = X[c:c + self.chunk_records]
-            windows = self._to_model_windows(chunk)
-            win_embs = [self._embed_window(w) for w in windows]   # each (n, D)
-            embs.append(np.mean(win_embs, axis=0))                # average windows
-        out = np.concatenate(embs, axis=0).astype(np.float32)
-        return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+        for cr in crops:
+            cr = (cr - cr.mean(axis=(1, 2), keepdims=True)) / (cr.std(axis=(1, 2), keepdims=True) + 1e-8)
+            cr = cr.astype(np.float32)
+            outs = []
+            with torch.no_grad():
+                for i in range(0, len(cr), self.bs):
+                    outs.append(self._forward(torch.from_numpy(cr[i:i + self.bs]).to(self.device),
+                                              leads).float().cpu().numpy())
+            embs.append(np.concatenate(outs))
+        return np.mean(embs, 0)
 
 
 # --------------------------------------------------------------------------- #
-# Convenience factory
+# Supervised reference: xresnet1d50 trained on PTB-XL (see src/train_xresnet.py)
 # --------------------------------------------------------------------------- #
-def build_default_encoders():
-    """The encoders that run with zero external downloads."""
-    return [HandcraftedEncoder(), RawDownsampleEncoder(), RandomConvEncoder()]
+class XResNetEncoder(BaseEncoder):
+    family = "supervised"
+
+    def __init__(self, seed=C.SEED):
+        import torch
+        from .xresnet import xresnet1d50
+        self.torch, self.device = torch, get_device()
+        self.name = "xresnet1d50" if seed == C.SEED else f"xresnet1d50_s{seed}"
+        ck = torch.load(C.WEIGHTS_DIR / f"xresnet1d50_ptbxl_s{seed}.pt", map_location="cpu",
+                        weights_only=False)
+        m = xresnet1d50(c_in=12, n_out=len(C.SUPERCLASSES))
+        m.load_state_dict(ck["state_dict"])
+        m.eval().requires_grad_(False)
+        self.model = m.to(self.device)
+        self.mu = ck["mu"].astype(np.float32)     # per-lead train mean/std (100 Hz)
+        self.sd = ck["sd"].astype(np.float32)
+
+    def _encode(self, X, present):
+        torch = self.torch
+        x = X.reshape(len(X), 12, -1, 5).mean(-1)                   # 500 -> 100 Hz
+        x = (x - self.mu[None, :, None]) / self.sd[None, :, None]
+        absent = [i for i in range(12) if i not in present]
+        x[:, absent, :] = 0.0
+        feats = []
+        with torch.no_grad():
+            xt = torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32)).to(self.device)
+            for s in range(0, 1000 - 250 + 1, 125):                  # 2.5 s windows, 50% overlap
+                feats.append(self.model.features(xt[..., s:s + 250]).cpu().numpy())
+        return np.mean(feats, 0)
+
+
+# --------------------------------------------------------------------------- #
+# Factory
+# --------------------------------------------------------------------------- #
+def build(name: str) -> BaseEncoder:
+    if name == "handcrafted":
+        return HandcraftedEncoder()
+    if name == "raw_downsample":
+        return RawDownsampleEncoder()
+    if name.startswith("random_conv"):
+        return RandomConvEncoder(seed=int(name.split("_s")[1]) if "_s" in name else C.SEED)
+    if name.startswith("hubert_"):
+        parts = name.split("_")
+        mode = parts[2] if len(parts) > 2 else "repo"
+        return HubertECGEncoder(f"Edoardo-BS/hubert-ecg-{parts[1]}", missing_mode=mode)
+    if name == "ecgfounder_12lead":
+        return ECGFounderEncoder(12)
+    if name == "ecgfounder_1lead":
+        return ECGFounderEncoder(1)
+    if name in ("st_mem", "st_mem_zerofill"):
+        return STMEMEncoder(native=(name == "st_mem"))
+    if name.startswith("xresnet1d50"):
+        return XResNetEncoder(seed=int(name.split("_s")[1]) if "_s" in name else C.SEED)
+    raise KeyError(name)

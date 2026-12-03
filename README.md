@@ -1,58 +1,52 @@
-# Does the foundation-model leaderboard survive the wrist? — code and results
+# Clean 12-lead ECG benchmarks vs single-lead, noisy and real wearable recordings — code and results
 
 ## Summary
 
-This repository contains a compute-light protocol for evaluating **frozen ECG
-encoders under wearable-style distribution shift**. Four encoders — the
-self-supervised foundation model **HuBERT-ECG**, a **random convolutional**
-(ROCKET-style) encoder, a **handcrafted** statistical/spectral encoder, and a
-**raw down-sampled** baseline — are each frozen (forward pass only). A single
-linear probe is trained once on *clean* 12-lead training data and reused
-everywhere; the test signals are then subjected to wearable-style corruptions
-(single-lead, baseline wander, powerline hum, EMG/motion, Gaussian noise,
-band-limited low-pass). We measure **rank stability**, **calibration**, and
-**subgroup fairness** on **PTB-XL** and, for external validation, on
-**Chapman-Shaoxing**, and quantify every result with **patient-grouped bootstrap
-95% confidence intervals** and **bootstrap rank-flip probabilities**. This code
-and these results accompany a manuscript **under review at *Biomedical Signal
-Processing and Control* (2026)**.
+This repository evaluates whether the **ranking, discrimination and calibration of
+pretrained ECG models on clean 12-lead recordings predict their behaviour on
+single-lead, noisy and real wearable recordings**.
 
-The headline finding: the foundation model **tops the clean 12-lead leaderboard
-on both datasets but collapses to near-chance under the single-lead wearable
-shift** (PTB-XL 0.875 → 0.498; Chapman 0.981 → 0.504), i.e. worse than the simple
-`random_conv` and `handcrafted` baselines — *the clean leaderboard does not
-survive the wrist*.
+- **Models (frozen feature extractors):** three ECG foundation models
+  (**ECGFounder** 12-lead and single-lead, **HuBERT-ECG**, **ST-MEM**), a supervised
+  **xresnet1d50** trained on PTB-XL (3 seeds), **random convolutional** (ROCKET-style,
+  5 seeds) features, **handcrafted** features, and a raw-waveform floor.
+- **Data (500 Hz):** PTB-XL (5 diagnostic superclasses), Chapman-Shaoxing (4 rhythm
+  classes), and real **AliveCor** single-lead recordings from the PhysioNet/CinC
+  Challenge 2017 (AF vs normal).
+- **Test conditions:** lead I / lead II only; recorded MIT-BIH NSTDB baseline wander,
+  electrode motion and muscle artefact, 50/60 Hz mains and white noise at 12 / 6 / 0 dB
+  SNR; low-pass 40 / 25 / 15 Hz; lead I + noise.
+- **Two single-lead deployment scenarios:** the 12-lead classifier reused unchanged
+  ("naive"), and a classifier developed on the same single lead ("matched").
+- **Outcomes:** macro and per-class AUROC, AUPRC, sensitivity / specificity / PPV / NPV at
+  a validation-fixed threshold, ECE / Brier / reliability diagrams, sex and age subgroup
+  gaps (paired Δgap), and rank agreement (Kendall τ), all with a **patient-grouped paired
+  bootstrap** (B = 1000).
+
+The code and results accompany a manuscript submitted to the *Journal of
+Electrocardiology*. Version 1 of the study (100 Hz, four encoders) is kept for the record
+in `results/v1_bspc/`.
 
 ## Repository contents
 
-- **`src/`** — the pipeline, as small importable modules:
-  - `config.py` (paths, label sets, splits, corruption grid, seeds, Chapman SNOMED map),
-    `data.py` (PTB-XL loader), `data_chapman.py` (Chapman-Shaoxing loader),
-    `corruptions.py` (wearable-style corruptions), `encoders.py` (the four frozen
-    encoders incl. `HubertECGEncoder`), `probes.py` (linear probe),
-    `metrics.py` (AUROC/AUPRC/ECE, subgroup gaps, rank stats),
-    `embedding_cache.py` (idempotent on-disk embedding cache),
-    `bootstrap.py` (patient-grouped CIs + rank-flip probabilities),
-    `pipeline.py` (predictions per dataset), `analysis.py` (tables + figures),
-    `run_summary.py` (RUN_SUMMARY generator), `utils.py`.
-- **`run_experiments.py`** — one-command driver: runs both datasets × four
-  encoders, computes CIs and the multi-seed sweep, and writes all tables,
-  figures, and `RUN_SUMMARY.md`.
-- **`results/`** — the exact outputs behind the paper:
-  - `tables/*_{ptbxl,chapman}.csv` — `clean_performance`, `corruption_sweep`,
-    `rank_stability`, `calibration`, `fairness`, `random_conv_multiseed`
-    (with bootstrap CIs and rank-flip probabilities);
-  - `figures/0?_*_{ptbxl,chapman}.png` — `00_data_summary`, `01_robustness_heatmap`,
-    `02_rank_stability`, `03_calibration`, `04_fairness`, `05_clean_auroc_with_CI`,
-    `06_rank_flip_bootstrap`;
-  - `summary_metrics.json` — every reported number, machine-readable.
-- **`RUN_SUMMARY.md`** — handoff document: environment, exact preprocessing per
-  encoder, the HuBERT-ECG sanity gate, and a plain-English account of the findings.
-- **`notebooks/ecg_fm_wearable_robustness.ipynb`** — a quick 3-encoder walkthrough
-  (the full study lives in `run_experiments.py`).
+- **`src/`**
+  - `config.py` — paths, label sets, splits, condition grid, seeds, pinned revisions
+  - `data.py` — PTB-XL, Chapman-Shaoxing, CinC 2017 and NSTDB loaders (500 Hz, cached)
+  - `corruptions.py` — lead reduction, NSTDB / synthetic noise at a target SNR, low-pass
+  - `encoders.py` — all feature extractors, each with its authors' preprocessing
+  - `xresnet.py`, `train_xresnet.py` — supervised xresnet1d50 reference model
+  - `extract.py` — idempotent, condition-major embedding extraction (`embeddings/`)
+  - `probes.py` — logistic classifier with validation-selected C and Youden thresholds
+  - `metrics.py`, `bootstrap.py` — metrics and the patient-grouped paired bootstrap
+  - `evaluate.py` — scenarios, tables, rankings, subgroup analysis, CinC 2017 analysis
+  - `figures.py` — manuscript and supplementary figures (300 dpi PNG + PDF)
+- **`run_experiments.py`** — one-command driver for all steps.
+- **`scripts/`** — `download_data.sh` (all four PhysioNet databases) and
+  `train_xresnet_seeds.sh` (the three xresnet1d50 seeds).
+- **`results/`** — `tables/*.csv`, `figures/*.{png,pdf}`, `predictions/*.pkl`,
+  `summary_v2.json`; `v1_bspc/` holds the version-1 outputs and code.
 
-> **Not included** (by design): the datasets, the HuBERT-ECG weights, and the
-> cached embeddings. See the sections below to obtain them locally.
+Not included: datasets, model weights and cached embeddings (see below).
 
 ## Installation
 
@@ -60,98 +54,57 @@ survive the wrist*.
 pip install -r requirements.txt
 ```
 
-Developed and run with **Python 3.14** on macOS/Apple-Silicon (MPS); it also runs
-on CPU or CUDA. `requirements.txt` pins the exact versions used for the paper.
-`biosppy` + `peakutils` are required only for the HuBERT-ECG band-pass filter.
+Developed with Python 3.14 on macOS / Apple Silicon (MPS); runs on CPU or CUDA.
 
-## Data (download separately)
+## Data and weights (download separately)
 
-The datasets are large, public, and licensed for redistribution by their
-providers — **download them yourself; this repo does not ship them.**
+| Resource | Source | Place under |
+|---|---|---|
+| PTB-XL 1.0.3 | https://physionet.org/content/ptb-xl/1.0.3/ | `data/raw/` |
+| Chapman-Shaoxing (`ecg-arrhythmia` 1.0.0) | https://physionet.org/content/ecg-arrhythmia/1.0.0/ | `data/raw/` |
+| CinC 2017 training set | https://physionet.org/content/challenge-2017/1.0.0/ | `data/raw/` |
+| MIT-BIH NSTDB 1.0.0 | https://physionet.org/content/nstdb/1.0.0/ | `data/raw/` |
+| HuBERT-ECG small (CC BY-NC 4.0) | Hugging Face `Edoardo-BS/hubert-ecg-small` (auto-download, pinned revision) | — |
+| ECGFounder 12-lead and 1-lead checkpoints + `net1d.py` | https://github.com/PKUDigitalHealth/ECGFounder | `../third_party/ECGFounder`, `../third_party/weights/ecgfounder/` |
+| ST-MEM encoder + code | https://github.com/bakqui/ST-MEM | `../third_party/ST-MEM`, `../third_party/weights/st_mem_encoder.pth` |
 
-- **PTB-XL 1.0.3** — https://physionet.org/content/ptb-xl/1.0.3/
-  (the 100 Hz `records100/` version is what the code uses).
-- **Chapman-Shaoxing** — from the PhysioNet **`ecg-arrhythmia` v1.0.0** release
-  (https://physionet.org/content/ecg-arrhythmia/1.0.0/). The code isolates the
-  Chapman-Shaoxing block (record ids `JS00001–JS10646`) and verifies it against
-  the published rhythm-class counts.
-
-Place both anywhere under **`data/raw/`**; the loaders auto-detect them by
-searching for `ptbxl_database.csv` and the `WFDBRecords/` folder, e.g.:
-
-```
-data/raw/ptb-xl-1.0.3/                 (contains ptbxl_database.csv, records100/, ...)
-data/raw/ecg-arrhythmia-1.0.0/         (contains WFDBRecords/, ConditionNames_SNOMED-CT.csv, ...)
-```
-
-Processed `.npy` caches are written to `data/processed/` on first run.
-
-## Foundation model
-
-**HuBERT-ECG** is **not** bundled here. It is downloaded automatically from
-Hugging Face — **`Edoardo-BS/hubert-ecg-small`** — on first use and loaded as a
-**frozen feature extractor** (`AutoModel.from_pretrained(..., trust_remote_code=True)`,
-`.eval()`, all parameters `requires_grad=False`; forward pass under
-`torch.no_grad()`, embeddings = mean-pooled last hidden state, dim 512). The
-preprocessing is an exact port of the model's own repository pipeline
-(band-pass 0.05–47 Hz → resample 500 Hz → per-lead min-max [-1, 1] → 5 s crop →
-flatten → decimate to 6000 samples). HuBERT-ECG weights are licensed
-**CC BY-NC 4.0** (non-commercial); we link to them rather than rehosting.
+The loaders locate each dataset by its index file anywhere under `data/raw/`.
+Processed caches go to `data/processed/`.
 
 ## Reproduce
 
 ```bash
-python run_experiments.py            # both datasets, four encoders, B=1000 bootstrap
+python run_experiments.py                       # data -> xresnet -> extract -> evaluate -> figures
+python run_experiments.py --steps evaluate figures
+python run_experiments.py --B 200               # quicker bootstrap for a smoke run
 ```
 
-This extracts (and disk-caches, under `embeddings/`) each encoder's embeddings,
-trains the clean linear probes, runs the corruption sweep on the test split,
-bootstraps confidence intervals and rank-flip probabilities, runs the 5-seed
-random-encoder sweep, and writes:
-
-- `results/tables/*_{ptbxl,chapman}.csv` — six tables per dataset,
-- `results/figures/0?_*_{ptbxl,chapman}.png` — seven figures per dataset,
-- `results/summary_metrics.json` and `RUN_SUMMARY.md`.
-
-Extraction is **idempotent** — cached embeddings are reused, so re-runs are fast
-and resumable. Useful flags: `--datasets ptbxl`, `--bootstrap 200` (fewer
-resamples for a quick check), `--no-multiseed`.
+Extraction is idempotent and resumable (atomic writes; cached embeddings are reused).
 
 ## Reproducibility notes
 
-- **Seed:** `1234` (Python/NumPy/Torch).
-- **random_conv multi-seed sweep:** seeds `[1234, 7, 21, 2024, 31337]`.
-- **Bootstrap:** `B = 1000` patient-grouped resamples; 95% percentile CIs
-  `[2.5, 97.5]`.
-- **HuBERT-ECG revision (pinned):** Hugging Face commit
-  `eca1c5af82da493a86a2bf0a89733234c9c3617d` of `Edoardo-BS/hubert-ecg-small`.
-- **Splits:** PTB-XL standard folds (1–8 train / 9 val / 10 test); Chapman a
-  patient-grouped 80/10/10 split. Age split for fairness at 60.
-- Full environment (platform, library versions, runtime) is recorded in
-  `RUN_SUMMARY.md`.
+- Seeds: global `1234`; random-convolution seeds `[1234, 7, 21, 2024, 31337]`;
+  xresnet1d50 seeds `[1234, 7, 21]`; noise draws are seeded per condition.
+- Classifier development set: a fixed random subset of 4,000 training recordings per
+  database (`data/processed/*_probe_train_idx.npy`); validation and test sets in full.
+- Splits: PTB-XL folds 1–8 / 9 / 10; Chapman-Shaoxing patient-grouped 80/10/10 (seed 1234).
+- Bootstrap: B = 1000 patient-grouped resamples shared across models and conditions;
+  percentile 95% CIs.
+- HuBERT-ECG revision: `eca1c5af82da493a86a2bf0a89733234c9c3617d`.
 
 ## License
 
-This **code** is released under the **MIT License** (see `LICENSE`). The
-**datasets** (PTB-XL, Chapman-Shaoxing / PhysioNet) and the **HuBERT-ECG
-weights** (CC BY-NC 4.0) are **not** covered by this license and carry their own
-terms — obtain and use them under their respective licenses.
+Code: MIT (see `LICENSE`). Datasets and model weights carry their own licences
+(PhysioNet licences; HuBERT-ECG CC BY-NC 4.0; ECGFounder and ST-MEM per their repositories).
 
 ## Citation
 
-If you use this code or results, please cite the accompanying manuscript:
-
 ```bibtex
-@unpublished{dipu2026wrist,
+@unpublished{dipu2026wearable,
   author = {Nadim Mahmud Dipu},
-  title  = {Does the foundation-model leaderboard survive the wrist?
-            Rank stability, calibration, and fairness of frozen ECG encoders
-            under wearable-style distribution shift},
-  note   = {Under review, Biomedical Signal Processing and Control},
-  year   = {2026},
-  school = {BRAC University}
+  title  = {Does performance on clean 12-lead ECG predict performance on single-lead,
+            noisy and real wearable recordings? An evaluation of pretrained ECG models},
+  note   = {Manuscript submitted},
+  year   = {2026}
 }
 ```
-
-> Citation details are a placeholder pending acceptance (author **Nadim Mahmud
-> Dipu**, BRAC University; **under review, BSPC, 2026**).
